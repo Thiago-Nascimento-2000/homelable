@@ -1,0 +1,48 @@
+# In Dokploy, route the HTTPS domain to frontend on port 80.
+services:
+  backend:
+    image: ghcr.io/pouzor/homelable-backend:3.8.0@sha256:f4f8b8061af27084c793803614e0009f3440fbbf7cc12033438868a86452d60a
+    restart: unless-stopped
+    environment:
+      SQLITE_PATH: /app/data/homelab.db
+      AUTH_MODE: local
+      AUTH_USERNAME: admin
+      AUTH_PASSWORD_HASH: ${AUTH_PASSWORD_HASH:?Set a single-quoted bcrypt hash in Dokploy}
+      CORS_ORIGINS: '["${APP_ORIGIN:?Set the public URL without a trailing slash}"]'
+      SCANNER_RANGES: '[]'
+    # Keep the signing key on the server, persistent across deployments.
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        key=/app/data/.signing-key
+        if [ ! -s "$$key" ]; then
+          (umask 077 && python -c 'import secrets; print(secrets.token_hex(32))' > "$$key")
+        fi
+        SECRET_KEY=$$(cat "$$key")
+        export SECRET_KEY
+        exec uvicorn app.main:app --host 0.0.0.0 --port 8000
+    volumes:
+      - backend_data:/app/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/api/v1/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
+
+  frontend:
+    image: ghcr.io/pouzor/homelable-frontend:3.8.0@sha256:629a18054f13b54e9c6dfbab059aca27bbf4bcc083a8366d43706d59aa5c6520
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/api/v1/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+      start_period: 10s
+
+volumes:
+  backend_data:
